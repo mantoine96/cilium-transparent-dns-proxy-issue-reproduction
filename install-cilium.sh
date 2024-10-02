@@ -1,6 +1,6 @@
 #!/bin/bash
 
-cilium_version="v1.14.12"
+cilium_version="v1.16.2"
 
 docker pull quay.io/cilium/cilium:${cilium_version}
 kind load docker-image quay.io/cilium/cilium:${cilium_version}

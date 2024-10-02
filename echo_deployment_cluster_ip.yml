@@ -1,0 +1,293 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/instance: echo-server
+    app.kubernetes.io/name: echo-server
+  name: echo-server
+  namespace: default
+spec:
+  replicas: 2
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: echo-server
+      app.kubernetes.io/name: echo-server
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    type: RollingUpdate
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        app.kubernetes.io/instance: echo-server
+        app.kubernetes.io/name: echo-server
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - echo-server
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers:
+      - image: cilium/echoserver-udp:v2024.03.07
+        imagePullPolicy: IfNotPresent
+        name: udpecho
+        lifecycle:
+          postStart:
+            exec:
+              command:
+              - sleep
+              - "5"
+        ports:
+        - containerPort: 69
+          name: tftp
+          protocol: UDP
+          hostPort: 6969
+        resources:
+          limits:
+            cpu: 100m
+            memory: 64Mi
+          requests:
+            cpu: 100m
+            memory: 64Mi
+        terminationMessagePolicy: File
+      - image: hashicorp/http-echo:1.0
+        imagePullPolicy: IfNotPresent
+        name: tcpecho
+        args:
+        - -listen=:8080
+        - -text="hello world"
+        ports:
+        - containerPort: 8080
+          name: http
+          protocol: TCP
+          hostPort: 8080
+        resources:
+          limits:
+            cpu: 100m
+            memory: 64Mi
+          requests:
+            cpu: 100m
+            memory: 64Mi
+        terminationMessagePolicy: File
+      dnsPolicy: ClusterFirst
+      securityContext:
+        fsGroup: 65534
+        allowPrivilegeEscalation: false
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      securityContext: {}
+      terminationGracePeriodSeconds: 30
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    io.cilium/global-service: "true"
+  labels:
+    app.kubernetes.io/instance: echo-server
+    app.kubernetes.io/name: echo-server
+  name: echo-server
+  namespace: default
+spec:
+  internalTrafficPolicy: Cluster
+  ipFamilies:
+  - IPv4
+  ipFamilyPolicy: SingleStack
+  ports:
+  - port: 6969
+    protocol: UDP
+    name: tftp
+    targetPort: 69
+  - port: 8080
+    name: http
+    protocol: TCP
+    targetPort: 8080
+  selector:
+    app.kubernetes.io/instance: echo-server
+    app.kubernetes.io/name: echo-server
+  sessionAffinity: None
+  type: ClusterIP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: echo-server
+    app.kubernetes.io/name: echo-server
+  name: echo-server
+  namespace: default
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/instance: echo-server
+      app.kubernetes.io/name: echo-server
+  ingress:
+  - fromEndpoints:
+    - matchLabels: {}
+    toPorts:
+    - ports:
+      - port: "69"
+        protocol: UDP
+      - port: "8080"
+        protocol: TCP
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/instance: echo-client
+    app.kubernetes.io/name: echo-client
+  name: echo-client
+  namespace: default
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: echo-client
+      app.kubernetes.io/name: echo-client
+  strategy:
+    rollingUpdate:
+      maxSurge: 25%
+      maxUnavailable: 25%
+    type: RollingUpdate
+  template:
+    metadata:
+      creationTimestamp: null
+      labels:
+        app.kubernetes.io/instance: echo-client
+        app.kubernetes.io/name: echo-client
+    spec:
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - podAffinityTerm:
+              labelSelector:
+                matchExpressions:
+                - key: app.kubernetes.io/name
+                  operator: In
+                  values:
+                  - echo-client
+              topologyKey: kubernetes.io/hostname
+            weight: 100
+      containers:
+      - image: curlimages/curl:7.83.1
+        command: 
+        - /bin/sh
+        args:
+        - -c
+        - while true; do curl -m 1 -s tftp://echo-server.default.svc.cluster.local:6969/test | grep "client_address" ; done
+        imagePullPolicy: IfNotPresent
+        name: udpclient
+        resources:
+          limits:
+            cpu: 100m
+            memory: 64Mi
+          requests:
+            cpu: 100m
+            memory: 64Mi
+        terminationMessagePolicy: File
+      - image: curlimages/curl:7.83.1
+        command: 
+        - /bin/sh
+        args:
+        - -c
+        - while true; do curl -m 1 -s -w "%{http_code}\n" http://echo-server.default.svc.cluster.local:8080; done
+        env:
+        - name: HOST
+          valueFrom:
+            fieldRef:
+              apiVersion: v1
+              fieldPath: status.hostIP
+        imagePullPolicy: IfNotPresent
+        name: tcpclient
+        resources:
+          limits:
+            cpu: 100m
+            memory: 64Mi
+          requests:
+            cpu: 100m
+            memory: 64Mi
+        terminationMessagePolicy: File
+      dnsPolicy: ClusterFirst
+      securityContext:
+        fsGroup: 65534
+        allowPrivilegeEscalation: false
+      restartPolicy: Always
+      schedulerName: default-scheduler
+      securityContext: {}
+      terminationGracePeriodSeconds: 30
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/instance: echo-client
+    app.kubernetes.io/name: echo-client
+  name: echo-client
+  namespace: default
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/instance: echo-client
+      app.kubernetes.io/name: echo-client
+  egress:
+  - toEntities:
+    - host
+    toPorts:
+    - ports:
+      - port: "8080"
+        protocol: TCP
+  - toEndpoints:
+    - matchLabels:
+        app.kubernetes.io/instance: echo-server
+        app.kubernetes.io/name: echo-server
+    toPorts:
+    - ports:
+      - port: "69"
+        protocol: UDP
+      - port: "8080"
+        protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  creationTimestamp: "2023-08-30T16:33:46Z"
+  generation: 1
+  name: dns-access
+  namespace: default
+  resourceVersion: "2529"
+  uid: 7b06fae8-8b41-4b59-9043-604537172398
+spec:
+  egress:
+  - toEndpoints:
+    - matchLabels:
+        io.kubernetes.pod.namespace: kube-system
+        k8s-app: kube-dns
+    toPorts:
+    - ports:
+      - port: "53"
+        protocol: UDP
+      rules:
+        dns:
+        - matchPattern: '*'
+  - toCIDRSet:
+    - cidr: 169.254.20.10/32
+    toPorts:
+    - ports:
+      - port: "53"
+        protocol: UDP
+      rules:
+        dns:
+        - matchPattern: '*'
+  endpointSelector: {}
